@@ -135,6 +135,7 @@ print_completion() {
 }
 
 # TODO add ability to complete shell name after --completion, macro name after -r
+# TODO add a way for macros to define their own completion scripts
 _print_completion_zsh() {
     cat <<EOF
 # run this with: source <(lm --completion zsh)
