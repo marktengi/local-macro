@@ -8,6 +8,16 @@ A small utility for creating and running directory-local command macros.
 
 The easiest way to install is to just clone the repository and symlink the `lm` executable to a directory on your `PATH`.
 
+### Tab completion (zsh)
+
+Add this to your `.zshrc`, **after** `compinit` runs (if you use a framework like oh-my-zsh, put it after the framework is loaded):
+
+```zsh
+source <(lm --completion zsh)
+```
+
+This completes macro names (with the directory each one comes from), options, and macro names after `-r`.
+
 ## Quick Start
 
 1.  **Create your first macro:**

@@ -13,7 +13,7 @@ Usage:
     Recursively resolves the given macro name to the script path.
   lm [-h | --help]
     Shows this help message.
-  lm --completion
+  lm --completion zsh
     Prints a completion script for the current shell that can be sourced to enable tab completion.
 EOF
 }
@@ -156,36 +156,37 @@ print_completion() {
     esac
 }
 
-# TODO add ability to complete shell name after --completion, macro name after -r
 # TODO add a way for macros to define their own completion scripts
 # nb this is currently broken due to output formatting changes
 _print_completion_zsh() {
-    cat <<EOF
+    # quoted heredoc: printed verbatim, no escaping needed
+    cat <<'EOF'
 # run this with: source <(lm --completion zsh)
+# (must come after `compinit` in your .zshrc)
+_lm_macros() {
+    local -a macros
+    local line name dir
+    # parse `lm -l`: usable macros are indented by 4 spaces; skip "[!] ..." and "No macros found"
+    for line in "${(@f)$(lm -l 2>/dev/null)}"; do
+        [[ $line == '    '* ]] || continue
+        line=${line#    }
+        name=${line%% \(from *}
+        dir=${line#* \(from }
+        dir=${dir%\)}
+        macros+=("${name//:/\\:}:from $dir")
+    done
+    _describe -t macros 'macro' macros
+}
+
 _lm_completion() {
-    local operations macros ret=1
-
-    operations=(
-        + '(operation)' \
-        {-l,--list}'[list macros]:->operation' \
-        {-c,--create}'[create a new macro]:->operation' \
-        {-r,--resolve}'[resolve the location of a macro with the given name]' \
-        --completion'[print completion script]:->operation'\
-        {-h,--help}'[show help]:->operation'
-    )
-
-    if [ "\$STATE" != 'operation' ]; then
-        macros=\$(lm -l)
-        if [ -n "\$macros" ]; then
-            macros=\$(echo "\$macros" | grep -v '[!]' | sed 's/ *\([^ ]\+\) (\(.*\))/\1\\:"\2"/')
-
-            operations+=( + '(macro)' :macro:"((\$macros))" )
-        fi
-    fi
-
-    _arguments -A "-*" "\${operations[@]}" && ret=0
-
-    return \$ret
+    _arguments \
+        '(- : *)'{-l,--list}'[list macros]' \
+        '(- : *)'{-c,--create}'[create a new macro]:macro name: ' \
+        '(- : *)'{-r,--resolve}'[resolve the location of a macro]:macro:_lm_macros' \
+        '(- : *)--completion[print completion script]:shell:(zsh)' \
+        '(- : *)'{-h,--help}'[show help]' \
+        '1:macro:_lm_macros' \
+        '*::macro arguments:_files'
 }
 
 compdef _lm_completion lm
@@ -220,7 +221,7 @@ main() {
             ;;
         --completion)
             print_completion "$2"
-            return 0
+            return $?
             ;;
         *)
             if [ -z "$1" ]; then
