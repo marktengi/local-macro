@@ -200,7 +200,7 @@ _lm_macro_args() {
         # swap the macro name for the command, then let zsh complete that command
         words=("${cmd[@]}" "${(@)words[2,-1]}")
         (( CURRENT += $#cmd - 1 ))
-        _normal
+        _normal -s
     else
         _files
     fi
