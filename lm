@@ -15,6 +15,7 @@ Usage:
     Shows this help message.
   lm --completion zsh
     Prints a completion script for the current shell that can be sourced to enable tab completion.
+    A macro can contain a line like '# lm-complete: git commit' to complete its arguments like that command.
 EOF
 }
 
@@ -178,6 +179,33 @@ _lm_macros() {
     _describe -t macros 'macro' macros
 }
 
+# Complete a macro's own arguments. If the macro contains a line like
+#   # lm-complete: git commit
+# in its first 20 lines, complete as if that command were on the command line.
+# The directive is only read and split into words, never executed.
+_lm_macro_args() {
+    # thanks to `*::` in _arguments, words=(macro-name args...) here
+    local macro_path line
+    local -a cmd
+    macro_path=$(lm -r "${(Q)words[1]}" 2>/dev/null)
+    if [[ -n $macro_path && -r $macro_path ]]; then
+        for line in "${(@f)$(head -n 20 -- "$macro_path" 2>/dev/null)}"; do
+            if [[ $line == *lm-complete:* ]]; then
+                cmd=("${(@Q)${(z)${line#*lm-complete:}}}")
+                break
+            fi
+        done
+    fi
+    if (( $#cmd )); then
+        # swap the macro name for the command, then let zsh complete that command
+        words=("${cmd[@]}" "${(@)words[2,-1]}")
+        (( CURRENT += $#cmd - 1 ))
+        _normal
+    else
+        _files
+    fi
+}
+
 _lm_completion() {
     _arguments \
         '(- : *)'{-l,--list}'[list macros]' \
@@ -186,7 +214,7 @@ _lm_completion() {
         '(- : *)--completion[print completion script]:shell:(zsh)' \
         '(- : *)'{-h,--help}'[show help]' \
         '1:macro:_lm_macros' \
-        '*::macro arguments:_files'
+        '*::macro arguments:_lm_macro_args'
 }
 
 compdef _lm_completion lm

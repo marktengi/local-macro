@@ -16,7 +16,20 @@ Add this to your `.zshrc`, **after** `compinit` runs (if you use a framework lik
 source <(lm --completion zsh)
 ```
 
-This completes macro names (with the directory each one comes from), options, and macro names after `-r`.
+This completes macro names (with the directory each one comes from), options, and macro names after `-r`. Arguments to a macro complete as file names, unless the macro says otherwise (see below).
+
+#### Completing a macro like another command
+
+If a macro passes its arguments through to another command, add an `lm-complete:` line in its first 20 lines, and `lm macro-name <TAB>` will complete as if that command were typed instead:
+
+```bash
+#!/bin/bash
+# lm-complete: git commit
+echo "$(date) $*" >> "$LM_MACRO_DIR/commit.log"
+exec git commit "$@"
+```
+
+Now `lm log --am<TAB>` completes to `--amend`, just like `git commit --am<TAB>` would. The comment marker doesn't matter (`#`, `//`, `--` all work); everything after `lm-complete:` on that line is taken as the command. The line is only read, never executed.
 
 ## Quick Start
 
