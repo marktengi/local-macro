@@ -1,4 +1,6 @@
 #!/bin/bash
+# Note: keep this compatible with bash 3.2 (the /bin/bash on macOS):
+# no associative arrays, no mapfile, no ${var,,} etc.
 
 help() {
     cat <<EOF
@@ -9,12 +11,24 @@ Usage:
     Runs the macro with the given name and arguments.
   lm [-c | --create] macro-name
     Creates a new macro with the given name in the current directory.
+    Asks before creating one that would shadow a macro in a parent directory.
+  lm [-e | --edit] macro-name
+    Opens the macro that \`lm macro-name\` would run in \$EDITOR.
   lm [-r | --resolve] macro-name
     Recursively resolves the given macro name to the script path.
   lm [-h | --help]
     Shows this help message.
-  lm --completion
+  lm --completion zsh
     Prints a completion script for the current shell that can be sourced to enable tab completion.
+  lm --list-raw
+    Lists usable macros in a machine-readable form, one per line:
+    name<TAB>directory<TAB>description<TAB>completion command
+
+Macros can contain these lines (in any comment style) within their first 20 lines:
+  # lm-description: Build the frontend
+    Shown in \`lm -l\` and in tab completion.
+  # lm-complete: git commit
+    Tab completion for the macro's arguments works as if that command were typed.
 EOF
 }
 
@@ -29,79 +43,178 @@ EOF
 
 MACRO_DIR_NAME="${LM_DIR_NAME:-.local-macro}"
 
-resolve() {
-    local macro_name=$1
+# how many lines at the top of a macro are searched for lm-* directives
+DIRECTIVE_LINES=20
+
+error() {
+    echo "$@" >&2
+}
+
+# Macro names are file names inside a macro directory: no slashes, and not . or ..
+validate_name() {
+    local name=$1
+    if [ -z "$name" ]; then
+        error "Macro name is required"
+        return 1
+    fi
+    case $name in
+        */* | . | ..)
+            error "Invalid macro name: $name (names can't contain '/' or be '.' or '..')"
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+# Fills MACRO_DIRS with every directory, from the current one up to /, that
+# contains a macro directory. Nearest first, so earlier entries shadow later ones.
+find_macro_dirs() {
     local current_dir
     current_dir=$(pwd)
-    # recursively look for `$MACRO_DIR_NAME/$macro_name`
+    MACRO_DIRS=()
     while true; do
-        # check if the file exists and is executable
-        if [ -x "$current_dir/$MACRO_DIR_NAME/$macro_name" ]; then
-            echo "$current_dir/$MACRO_DIR_NAME/$macro_name"
-            return 0
+        if [ -d "${current_dir%/}/$MACRO_DIR_NAME" ]; then
+            MACRO_DIRS+=("$current_dir")
         fi
         if [ "$current_dir" = "/" ]; then
             break
         fi
         current_dir=$(dirname "$current_dir")
+    done
+}
+
+# A file can be run as a macro if it is a regular file (or a link to one) and executable.
+is_runnable() {
+    [ -f "$1" ] && [ -x "$1" ]
+}
+
+resolve() {
+    local macro_name=$1 dir macro_path
+    find_macro_dirs
+    for dir in "${MACRO_DIRS[@]}"; do
+        macro_path="${dir%/}/$MACRO_DIR_NAME/$macro_name"
+        if is_runnable "$macro_path"; then
+            echo "$macro_path"
+            return 0
+        fi
     done
     return 1
 }
 
-# Extract description from macro file if #LM_DESC=... line exists
-get_macro_description() {
-    local macro_path=$1
-    local desc_line
-    desc_line=$(grep -m 1 '^#LM_DESC=' "$macro_path" 2>/dev/null)
-    if [ -n "$desc_line" ]; then
-        echo "${desc_line#\#LM_DESC=}"
+trim() {
+    local s=$1
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
+
+# Reads the lm-description and lm-complete directives from the top of a macro
+# into DIRECTIVE_DESCRIPTION and DIRECTIVE_COMPLETE (empty if not present).
+# Only the first $DIRECTIVE_LINES lines (and at most 8KB, in case it's a binary) are read.
+read_directives() {
+    local line
+    DIRECTIVE_DESCRIPTION=""
+    DIRECTIVE_COMPLETE=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            *lm-description:*)
+                [ -n "$DIRECTIVE_DESCRIPTION" ] || DIRECTIVE_DESCRIPTION=$(trim "${line#*lm-description:}")
+                ;;
+            *lm-complete:*)
+                [ -n "$DIRECTIVE_COMPLETE" ] || DIRECTIVE_COMPLETE=$(trim "${line#*lm-complete:}")
+                ;;
+        esac
+    done < <(head -c 8192 "$1" 2>/dev/null | head -n "$DIRECTIVE_LINES" | tr -d '\000')
+}
+
+# Fills parallel arrays describing every macro file found from the current directory up:
+#   M_STATUS: ok | shadowed | not-executable
+#   M_NAME, M_DIR (the directory containing the macro directory), M_DESC, M_COMPLETE
+# Directives are only read for usable (ok) macros.
+# Hidden files and subdirectories of the macro directory are skipped.
+collect_macros() {
+    local dir macro_path macro_name seen=$'\n'
+    M_STATUS=() M_NAME=() M_DIR=() M_DESC=() M_COMPLETE=()
+    find_macro_dirs
+    for dir in "${MACRO_DIRS[@]}"; do
+        # this skips hidden files, but running `lm .hidden-macro` will still run a macro named `.hidden-macro`
+        for macro_path in "${dir%/}/$MACRO_DIR_NAME"/*; do
+            [ -f "$macro_path" ] || continue
+            macro_name=$(basename "$macro_path")
+            M_NAME+=("$macro_name")
+            M_DIR+=("$dir")
+            if [ ! -x "$macro_path" ]; then
+                M_STATUS+=("not-executable")
+                M_DESC+=("") M_COMPLETE+=("")
+                continue
+            fi
+            case $seen in
+                *$'\n'"$macro_name"$'\n'*)
+                    M_STATUS+=("shadowed")
+                    M_DESC+=("") M_COMPLETE+=("")
+                    ;;
+                *)
+                    seen+="$macro_name"$'\n'
+                    read_directives "$macro_path"
+                    M_STATUS+=("ok")
+                    M_DESC+=("$DIRECTIVE_DESCRIPTION")
+                    M_COMPLETE+=("$DIRECTIVE_COMPLETE")
+                    ;;
+            esac
+        done
+    done
+}
+
+# Shortens a leading $HOME in a path to ~
+tilde_path() {
+    case $1 in
+        "$HOME") [ -n "$HOME" ] && [ "$HOME" != / ] && echo "~" && return ;;
+        "$HOME"/*) [ -n "$HOME" ] && [ "$HOME" != / ] && echo "~${1#"$HOME"}" && return ;;
+    esac
+    echo "$1"
+}
+
+list_macros() {
+    local i usable=0 dir bold="" dim="" reset="" prefix="    " warn_prefix="[!] "
+    if [ -t 1 ]; then
+        bold=$(tput bold 2>/dev/null)
+        dim=$(tput dim 2>/dev/null)
+        reset=$(tput sgr0 2>/dev/null)
+    fi
+    collect_macros
+    for ((i = 0; i < ${#M_NAME[@]}; i++)); do
+        dir=$(tilde_path "${M_DIR[i]}")
+        case ${M_STATUS[i]} in
+            ok)
+                usable=$((usable + 1))
+                if [ -n "${M_DESC[i]}" ]; then
+                    echo "${prefix}${bold}${M_NAME[i]}${reset}: ${M_DESC[i]} [from $dir]"
+                else
+                    echo "${prefix}${bold}${M_NAME[i]}${reset} [from $dir]"
+                fi
+                ;;
+            shadowed)
+                echo "${dim}${warn_prefix}${reset}${M_NAME[i]}${dim} is shadowed [from $dir]${reset}"
+                ;;
+            *)
+                echo "${warn_prefix}${bold}${M_NAME[i]}${reset} is not executable [from $dir]"
+                ;;
+        esac
+    done
+    if [ "$usable" -eq 0 ]; then
+        echo "No macros found"
     fi
 }
 
-# TODO combine with resolve, or at least factor out the recursive search logic
-list_macros() {
-    local current_dir formatted_dir bold dim reset prefix="    " warn_prefix="[!] "
-    current_dir=$(pwd)
-    local seen_names=()
-    if [ -t 1 ]; then
-        bold=$(tput bold)
-        dim=$(tput dim)
-        reset=$(tput sgr0)
-    fi
-    while true; do
-        if [ -d "$current_dir/$MACRO_DIR_NAME" ]; then
-            formatted_dir=${current_dir//$HOlm ME/\~}
-            # this will skip over hidden files, but running `lm .hidden-macro` will run a macro named `.hidden-macro` if it exists
-            for macro_path in "$current_dir/$MACRO_DIR_NAME"/*; do
-                [[ -e "$macro_path" ]] || break
-                macro_name=$(basename "$macro_path")
-                if [ ! -x "$macro_path" ]; then
-                    echo "${warn_prefix}${bold}${macro_name}${reset} is not executable [from $formatted_dir]"
-                    continue
-                fi
-                # this will probably break if the macro name contains a space but why would you do that??
-                if ! [[ "${seen_names[*]}" =~ (^|[[:space:]])"$macro_name"([[:space:]]|$) ]]; then
-                    local desc
-                    desc=$(get_macro_description "$macro_path")
-                    if [ -n "$desc" ]; then
-                        echo "${prefix}${bold}${macro_name}${reset}: $desc [from $formatted_dir]"
-                    else
-                        echo "${prefix}${bold}${macro_name}${reset} [from $formatted_dir]"
-                    fi
-                    seen_names+=("$macro_name")
-                else
-                    echo "${dim}${warn_prefix}${reset}${macro_name}${dim} is shadowed [from $formatted_dir]${reset}"
-                fi
-            done
-        fi
-        if [ "$current_dir" = "/" ]; then
-            break
-        fi
-        current_dir=$(dirname "$current_dir")
+# Machine-readable list for scripts and shell completion: usable macros only,
+# name<TAB>directory<TAB>description<TAB>completion command
+list_macros_raw() {
+    local i
+    collect_macros
+    for ((i = 0; i < ${#M_NAME[@]}; i++)); do
+        [ "${M_STATUS[i]}" = ok ] || continue
+        printf '%s\t%s\t%s\t%s\n' "${M_NAME[i]}" "${M_DIR[i]}" "${M_DESC[i]}" "${M_COMPLETE[i]}"
     done
-    if [ ${#seen_names[@]} -eq 0 ]; then
-        echo "No macros found"
-    fi
 }
 
 call_macro() {
@@ -114,78 +227,165 @@ call_macro() {
     env LM_CALL_DIR="$call_dir" LM_MACRO_DIR="$macro_dir" LM_MACRO="$macro_name" "$macro_path" "$@"
 }
 
+open_in_editor() {
+    if [ -z "$EDITOR" ]; then
+        error "\$EDITOR is not set; the macro is at $1"
+        return 1
+    fi
+    # $EDITOR is intentionally unquoted so values like "code -w" work
+    # shellcheck disable=SC2086
+    $EDITOR "$1"
+}
+
 ensure_macro_dir() {
     if [ ! -d "$MACRO_DIR_NAME" ]; then
         echo "Creating macro directory $MACRO_DIR_NAME in $(pwd)" >&2
-        mkdir "$MACRO_DIR_NAME"
+        mkdir "$MACRO_DIR_NAME" || return 1
     fi
 }
 
+ask_yes_no() {
+    local answer
+    printf '%s [y/N] ' "$1" >&2
+    # no answer (e.g. stdin is not a terminal) counts as no
+    read -r answer || answer=""
+    case $answer in
+        [yY] | [yY][eE][sS]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 create_macro() {
-    ensure_macro_dir
+    local macro_name=$1 macro_path existing
+    validate_name "$macro_name" || return 1
+    macro_path="$MACRO_DIR_NAME/$macro_name"
 
-    local macro_name=$1
-    local macro_path="$MACRO_DIR_NAME/$macro_name"
+    if [ -d "$macro_path" ]; then
+        error "$(pwd)/$macro_path is a directory"
+        return 1
+    fi
+    if [ -e "$macro_path" ]; then
+        echo "Macro $macro_name already exists at $macro_path"
+        if [ -n "$EDITOR" ]; then
+            open_in_editor "$macro_path"
+            return $?
+        fi
+        return 0
+    fi
 
-    touch "$macro_path"
-    chmod +x "$macro_path"
+    if existing=$(resolve "$macro_name"); then
+        error "[!] A macro named $macro_name already exists at $existing"
+        error "    Creating it here will shadow it in $(pwd) and below. (Use \`lm -e $macro_name\` to edit it instead.)"
+        if ! ask_yes_no "Create it anyway?"; then
+            error "Cancelled"
+            return 1
+        fi
+    fi
+
+    ensure_macro_dir || return 1
+    cat >"$macro_path" <<'EOF' || return 1
+#!/bin/sh
+# lm-description:
+# lm-complete:
+
+EOF
+    chmod +x "$macro_path" || return 1
     echo "Macro $macro_name created at $macro_path"
     if [ -n "$EDITOR" ]; then
-        $EDITOR "$macro_path"
+        open_in_editor "$macro_path"
     fi
+}
+
+edit_macro() {
+    local macro_name=$1 macro_path
+    validate_name "$macro_name" || return 1
+    if ! macro_path=$(resolve "$macro_name"); then
+        error "Macro not found: $macro_name (use \`lm -c $macro_name\` to create it)"
+        return 1
+    fi
+    open_in_editor "$macro_path"
 }
 
 print_completion() {
     if [ -z "$1" ]; then
-        echo "Must specify a shell. Supported shells: zsh"
+        error "Must specify a shell. Supported shells: zsh"
         return 1
     fi
     case $1 in
         zsh)
             _print_completion_zsh
             return 0
-        ;;
-        # bash)
-        #     _print_completion_bash
-        #     return 0
-        # ;;
+            ;;
         *)
-            echo "Unsupported shell: $1"
+            error "Unsupported shell: $1"
             return 1
-        ;;
+            ;;
     esac
 }
 
-# TODO add ability to complete shell name after --completion, macro name after -r
-# TODO add a way for macros to define their own completion scripts
-# nb this is currently broken due to output formatting changes
 _print_completion_zsh() {
-    cat <<EOF
+    # quoted heredoc: printed verbatim, no escaping needed
+    cat <<'EOF'
 # run this with: source <(lm --completion zsh)
-_lm_completion() {
-    local operations macros ret=1
+# (must come after `compinit` in your .zshrc)
 
-    operations=(
-        + '(operation)' \
-        {-l,--list}'[list macros]:->operation' \
-        {-c,--create}'[create a new macro]:->operation' \
-        {-r,--resolve}'[resolve the location of a macro with the given name]' \
-        --completion'[print completion script]:->operation'\
-        {-h,--help}'[show help]:->operation'
-    )
+# Reads `lm --list-raw` into _lm_raw: one "name<TAB>dir<TAB>description<TAB>completion" per macro
+_lm_load() {
+    _lm_raw=("${(@f)$(lm --list-raw 2>/dev/null)}")
+    _lm_raw=(${_lm_raw:#})  # drop empty lines
+}
 
-    if [ "\$STATE" != 'operation' ]; then
-        macros=\$(lm -l)
-        if [ -n "\$macros" ]; then
-            macros=\$(echo "\$macros" | grep -v '[!]' | sed 's/ *\([^ ]\+\) (\(.*\))/\1\\:"\2"/')
+_lm_macros() {
+    local -a _lm_raw macros fields
+    local line
+    _lm_load
+    for line in "${_lm_raw[@]}"; do
+        fields=("${(@ps:\t:)line}")
+        # show the description if there is one, otherwise where the macro comes from
+        macros+=("${fields[1]//:/\\:}:${fields[3]:-from ${fields[2]}}")
+    done
+    _describe -t macros 'macro' macros
+}
 
-            operations+=( + '(macro)' :macro:"((\$macros))" )
+# Complete a macro's own arguments. If the macro has an `lm-complete:` line,
+# complete as if that command were on the command line, otherwise complete files.
+# The command is only split into words, never executed.
+_lm_macro_args() {
+    # thanks to `*::` in _arguments, words=(macro-name args...) here
+    local -a _lm_raw fields cmd
+    local line name=${(Q)words[1]} spec
+    _lm_load
+    for line in "${_lm_raw[@]}"; do
+        fields=("${(@ps:\t:)line}")
+        if [[ "${fields[1]}" == "$name" ]]; then
+            spec=${fields[4]}
+            break
         fi
+    done
+    [[ -n $spec ]] && cmd=("${(@Q)${(z)spec}}")
+    if (( $#cmd )); then
+        # swap the macro name for the command, then let zsh complete that command.
+        # -s stops _normal from clearing _compskip, which would let catch-all
+        # completers registered with `compdef -P` add unrelated matches.
+        words=("${cmd[@]}" "${(@)words[2,-1]}")
+        (( CURRENT += $#cmd - 1 ))
+        _normal -s
+    else
+        _files
     fi
+}
 
-    _arguments -A "-*" "\${operations[@]}" && ret=0
-
-    return \$ret
+_lm_completion() {
+    _arguments \
+        '(- : *)'{-l,--list}'[list macros]' \
+        '(- : *)'{-c,--create}'[create a new macro]:macro name: ' \
+        '(- : *)'{-e,--edit}'[edit a macro]:macro:_lm_macros' \
+        '(- : *)'{-r,--resolve}'[resolve the location of a macro]:macro:_lm_macros' \
+        '(- : *)--list-raw[list macros in a machine-readable form]' \
+        '(- : *)--completion[print completion script]:shell:(zsh)' \
+        '(- : *)'{-h,--help}'[show help]' \
+        '1:macro:_lm_macros' \
+        '*::macro arguments:_lm_macro_args'
 }
 
 compdef _lm_completion lm
@@ -198,20 +398,21 @@ main() {
             list_macros
             return 0
             ;;
+        --list-raw)
+            list_macros_raw
+            return 0
+            ;;
         -r | --resolve)
-            if [ -z "$2" ]; then
-                echo "Macro name is required"
-                return 1
-            fi
+            validate_name "$2" || return 1
             resolve "$2"
             return $?
             ;;
         -c | --create)
-            if [ -z "$2" ]; then
-                echo "Macro name is required"
-                return 1
-            fi
             create_macro "$2"
+            return $?
+            ;;
+        -e | --edit)
+            edit_macro "$2"
             return $?
             ;;
         -h | --help)
@@ -220,20 +421,18 @@ main() {
             ;;
         --completion)
             print_completion "$2"
-            return 0
+            return $?
             ;;
-        *)
-            if [ -z "$1" ]; then
-                list_macros
-                return 0
-            fi
+        "")
+            list_macros
+            return 0
             ;;
     esac
 
     local macro_path
-    macro_path=$(resolve "$1")
-    if [ -z "$macro_path" ]; then
-        echo "Macro not found: $1"
+    validate_name "$1" || return 1
+    if ! macro_path=$(resolve "$1"); then
+        error "Macro not found: $1"
         return 1
     fi
     shift
