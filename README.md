@@ -8,6 +8,16 @@ A small utility for creating and running directory-local command macros.
 
 The easiest way to install is to just clone the repository and symlink the `lm` executable to a directory on your `PATH`.
 
+### Tab completion (zsh)
+
+Add this to your `.zshrc`, **after** `compinit` runs (if you use a framework like oh-my-zsh, put it after the framework is loaded):
+
+```zsh
+source <(lm --completion zsh)
+```
+
+This completes macro names (with their descriptions, or the directory each one comes from), options, and macro names after `-r`. Arguments to a macro complete as file names.
+
 ## Quick Start
 
 1.  **Create your first macro:**
@@ -58,6 +68,8 @@ lm -c | --create macro-name
 lm -l | --list
 lm -r | --resolve macro-name
 lm -h | --help
+lm --completion zsh
+lm --list-raw
 ```
 
 ### Commands
@@ -70,6 +82,8 @@ lm -h | --help
 | `lm -l` or `lm --list`             | Lists all macros in the current directory and parent directories.                       |
 | `lm -r` or `lm --resolve <name>`   | Recursively resolves the given macro name to the script path and prints it to `stdout`. |
 | `lm -h` or `lm --help`             | Shows the help message.                                                                 |
+| `lm --completion zsh`              | Prints the zsh completion script (see [Tab completion](#tab-completion-zsh)).           |
+| `lm --list-raw`                    | Lists usable macros for scripts, one per line: name, directory and description, separated by tabs. |
 
 ## Example
 

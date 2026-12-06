@@ -17,6 +17,9 @@ Usage:
     Shows this help message.
   lm --completion zsh
     Prints a completion script for the current shell that can be sourced to enable tab completion.
+  lm --list-raw
+    Lists usable macros in a machine-readable form, one per line:
+    name<TAB>directory<TAB>description
 
 Macros can contain this line (in any comment style) within their first 20 lines:
   # lm-description: Build the frontend
@@ -193,6 +196,17 @@ list_macros() {
     fi
 }
 
+# Machine-readable list for scripts and shell completion: usable macros only,
+# name<TAB>directory<TAB>description
+list_macros_raw() {
+    local i
+    collect_macros
+    for ((i = 0; i < ${#M_NAME[@]}; i++)); do
+        [ "${M_STATUS[i]}" = ok ] || continue
+        printf '%s\t%s\t%s\n' "${M_NAME[i]}" "${M_DIR[i]}" "${M_DESC[i]}"
+    done
+}
+
 call_macro() {
     local macro_path=$1 call_dir macro_dir macro_name
     shift
@@ -243,48 +257,48 @@ print_completion() {
         zsh)
             _print_completion_zsh
             return 0
-        ;;
-        # bash)
-        #     _print_completion_bash
-        #     return 0
-        # ;;
+            ;;
         *)
             error "Unsupported shell: $1"
             return 1
-        ;;
+            ;;
     esac
 }
 
-# TODO add ability to complete shell name after --completion, macro name after -r
-# TODO add a way for macros to define their own completion scripts
-# nb this is currently broken due to output formatting changes
 _print_completion_zsh() {
-    cat <<EOF
+    # quoted heredoc: printed verbatim, no escaping needed
+    cat <<'EOF'
 # run this with: source <(lm --completion zsh)
+# (must come after `compinit` in your .zshrc)
+
+# Reads `lm --list-raw` into _lm_raw: one "name<TAB>dir<TAB>description" per macro
+_lm_load() {
+    _lm_raw=("${(@f)$(lm --list-raw 2>/dev/null)}")
+    _lm_raw=(${_lm_raw:#})  # drop empty lines
+}
+
+_lm_macros() {
+    local -a _lm_raw macros fields
+    local line
+    _lm_load
+    for line in "${_lm_raw[@]}"; do
+        fields=("${(@ps:\t:)line}")
+        # show the description if there is one, otherwise where the macro comes from
+        macros+=("${fields[1]//:/\\:}:${fields[3]:-from ${fields[2]}}")
+    done
+    _describe -t macros 'macro' macros
+}
+
 _lm_completion() {
-    local operations macros ret=1
-
-    operations=(
-        + '(operation)' \
-        {-l,--list}'[list macros]:->operation' \
-        {-c,--create}'[create a new macro]:->operation' \
-        {-r,--resolve}'[resolve the location of a macro with the given name]' \
-        --completion'[print completion script]:->operation'\
-        {-h,--help}'[show help]:->operation'
-    )
-
-    if [ "\$STATE" != 'operation' ]; then
-        macros=\$(lm -l)
-        if [ -n "\$macros" ]; then
-            macros=\$(echo "\$macros" | grep -v '[!]' | sed 's/ *\([^ ]\+\) (\(.*\))/\1\\:"\2"/')
-
-            operations+=( + '(macro)' :macro:"((\$macros))" )
-        fi
-    fi
-
-    _arguments -A "-*" "\${operations[@]}" && ret=0
-
-    return \$ret
+    _arguments \
+        '(- : *)'{-l,--list}'[list macros]' \
+        '(- : *)'{-c,--create}'[create a new macro]:macro name: ' \
+        '(- : *)'{-r,--resolve}'[resolve the location of a macro]:macro:_lm_macros' \
+        '(- : *)--list-raw[list macros in a machine-readable form]' \
+        '(- : *)--completion[print completion script]:shell:(zsh)' \
+        '(- : *)'{-h,--help}'[show help]' \
+        '1:macro:_lm_macros' \
+        '*::macro arguments:_files'
 }
 
 compdef _lm_completion lm
@@ -295,6 +309,10 @@ main() {
     case $1 in
         -l | --list)
             list_macros
+            return 0
+            ;;
+        --list-raw)
+            list_macros_raw
             return 0
             ;;
         -r | --resolve)
