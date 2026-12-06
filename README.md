@@ -142,6 +142,18 @@ Macros are executable scripts that can be written in any language. `lm` passes a
 
 These variables allow you to write more powerful and context-aware macros.
 
+### Describing a macro
+
+Add an `lm-description:` line within the first 20 lines of a macro, in whatever comment style the script's language uses:
+
+```bash
+#!/bin/sh
+# lm-description: Start the frontend dev server
+npm run dev
+```
+
+The description shows up in `lm -l` and in tab completion.
+
 ## Configuration
 
 You can customize the name of the macro directory via an environment variable:
