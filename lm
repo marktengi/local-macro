@@ -51,26 +51,37 @@ validate_name() {
     return 0
 }
 
+# Fills MACRO_DIRS with every directory, from the current one up to /, that
+# contains a macro directory. Nearest first, so earlier entries shadow later ones.
+find_macro_dirs() {
+    local current_dir
+    current_dir=$(pwd)
+    MACRO_DIRS=()
+    while true; do
+        if [ -d "${current_dir%/}/$MACRO_DIR_NAME" ]; then
+            MACRO_DIRS+=("$current_dir")
+        fi
+        if [ "$current_dir" = "/" ]; then
+            break
+        fi
+        current_dir=$(dirname "$current_dir")
+    done
+}
+
 # A file can be run as a macro if it is a regular file (or a link to one) and executable.
 is_runnable() {
     [ -f "$1" ] && [ -x "$1" ]
 }
 
 resolve() {
-    local macro_name=$1
-    local current_dir
-    current_dir=$(pwd)
-    # recursively look for `$MACRO_DIR_NAME/$macro_name`
-    while true; do
-        # check if it is a file and executable
-        if is_runnable "$current_dir/$MACRO_DIR_NAME/$macro_name"; then
-            echo "$current_dir/$MACRO_DIR_NAME/$macro_name"
+    local macro_name=$1 dir macro_path
+    find_macro_dirs
+    for dir in "${MACRO_DIRS[@]}"; do
+        macro_path="${dir%/}/$MACRO_DIR_NAME/$macro_name"
+        if is_runnable "$macro_path"; then
+            echo "$macro_path"
             return 0
         fi
-        if [ "$current_dir" = "/" ]; then
-            break
-        fi
-        current_dir=$(dirname "$current_dir")
     done
     return 1
 }
@@ -85,6 +96,42 @@ get_macro_description() {
     fi
 }
 
+# Fills parallel arrays describing every macro file found from the current directory up:
+#   M_STATUS: ok | shadowed | not-executable
+#   M_NAME, M_DIR (the directory containing the macro directory), M_DESC
+# Descriptions are only read for usable (ok) macros.
+# Hidden files and subdirectories of the macro directory are skipped.
+collect_macros() {
+    local dir macro_path macro_name seen=$'\n'
+    M_STATUS=() M_NAME=() M_DIR=() M_DESC=()
+    find_macro_dirs
+    for dir in "${MACRO_DIRS[@]}"; do
+        # this skips hidden files, but running `lm .hidden-macro` will still run a macro named `.hidden-macro`
+        for macro_path in "${dir%/}/$MACRO_DIR_NAME"/*; do
+            [ -f "$macro_path" ] || continue
+            macro_name=$(basename "$macro_path")
+            M_NAME+=("$macro_name")
+            M_DIR+=("$dir")
+            if [ ! -x "$macro_path" ]; then
+                M_STATUS+=("not-executable")
+                M_DESC+=("")
+                continue
+            fi
+            case $seen in
+                *$'\n'"$macro_name"$'\n'*)
+                    M_STATUS+=("shadowed")
+                    M_DESC+=("")
+                    ;;
+                *)
+                    seen+="$macro_name"$'\n'
+                    M_STATUS+=("ok")
+                    M_DESC+=("$(get_macro_description "$macro_path")")
+                    ;;
+            esac
+        done
+    done
+}
+
 # Shortens a leading $HOME in a path to ~
 tilde_path() {
     case $1 in
@@ -94,49 +141,34 @@ tilde_path() {
     echo "$1"
 }
 
-# TODO combine with resolve, or at least factor out the recursive search logic
 list_macros() {
-    local current_dir formatted_dir bold dim reset prefix="    " warn_prefix="[!] "
-    current_dir=$(pwd)
-    local seen_names=()
+    local i usable=0 dir bold="" dim="" reset="" prefix="    " warn_prefix="[!] "
     if [ -t 1 ]; then
         bold=$(tput bold 2>/dev/null)
         dim=$(tput dim 2>/dev/null)
         reset=$(tput sgr0 2>/dev/null)
     fi
-    while true; do
-        if [ -d "$current_dir/$MACRO_DIR_NAME" ]; then
-            formatted_dir=$(tilde_path "$current_dir")
-            # this will skip over hidden files, but running `lm .hidden-macro` will run a macro named `.hidden-macro` if it exists
-            for macro_path in "$current_dir/$MACRO_DIR_NAME"/*; do
-                # skip subdirectories (and the unexpanded pattern if the directory is empty)
-                [ -f "$macro_path" ] || continue
-                macro_name=$(basename "$macro_path")
-                if [ ! -x "$macro_path" ]; then
-                    echo "${warn_prefix}${bold}${macro_name}${reset} is not executable [from $formatted_dir]"
-                    continue
-                fi
-                # this will probably break if the macro name contains a space but why would you do that??
-                if ! [[ "${seen_names[*]}" =~ (^|[[:space:]])"$macro_name"([[:space:]]|$) ]]; then
-                    local desc
-                    desc=$(get_macro_description "$macro_path")
-                    if [ -n "$desc" ]; then
-                        echo "${prefix}${bold}${macro_name}${reset}: $desc [from $formatted_dir]"
-                    else
-                        echo "${prefix}${bold}${macro_name}${reset} [from $formatted_dir]"
-                    fi
-                    seen_names+=("$macro_name")
+    collect_macros
+    for ((i = 0; i < ${#M_NAME[@]}; i++)); do
+        dir=$(tilde_path "${M_DIR[i]}")
+        case ${M_STATUS[i]} in
+            ok)
+                usable=$((usable + 1))
+                if [ -n "${M_DESC[i]}" ]; then
+                    echo "${prefix}${bold}${M_NAME[i]}${reset}: ${M_DESC[i]} [from $dir]"
                 else
-                    echo "${dim}${warn_prefix}${reset}${macro_name}${dim} is shadowed [from $formatted_dir]${reset}"
+                    echo "${prefix}${bold}${M_NAME[i]}${reset} [from $dir]"
                 fi
-            done
-        fi
-        if [ "$current_dir" = "/" ]; then
-            break
-        fi
-        current_dir=$(dirname "$current_dir")
+                ;;
+            shadowed)
+                echo "${dim}${warn_prefix}${reset}${M_NAME[i]}${dim} is shadowed [from $dir]${reset}"
+                ;;
+            *)
+                echo "${warn_prefix}${bold}${M_NAME[i]}${reset} is not executable [from $dir]"
+                ;;
+        esac
     done
-    if [ ${#seen_names[@]} -eq 0 ]; then
+    if [ "$usable" -eq 0 ]; then
         echo "No macros found"
     fi
 }
