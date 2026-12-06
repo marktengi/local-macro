@@ -1,4 +1,6 @@
 #!/bin/bash
+# Note: keep this compatible with bash 3.2 (the /bin/bash on macOS):
+# no associative arrays, no mapfile, no ${var,,} etc.
 
 help() {
     cat <<EOF
@@ -13,7 +15,7 @@ Usage:
     Recursively resolves the given macro name to the script path.
   lm [-h | --help]
     Shows this help message.
-  lm --completion
+  lm --completion zsh
     Prints a completion script for the current shell that can be sourced to enable tab completion.
 EOF
 }
@@ -29,14 +31,39 @@ EOF
 
 MACRO_DIR_NAME="${LM_DIR_NAME:-.local-macro}"
 
+error() {
+    echo "$@" >&2
+}
+
+# Macro names are file names inside a macro directory: no slashes, and not . or ..
+validate_name() {
+    local name=$1
+    if [ -z "$name" ]; then
+        error "Macro name is required"
+        return 1
+    fi
+    case $name in
+        */* | . | ..)
+            error "Invalid macro name: $name (names can't contain '/' or be '.' or '..')"
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+# A file can be run as a macro if it is a regular file (or a link to one) and executable.
+is_runnable() {
+    [ -f "$1" ] && [ -x "$1" ]
+}
+
 resolve() {
     local macro_name=$1
     local current_dir
     current_dir=$(pwd)
     # recursively look for `$MACRO_DIR_NAME/$macro_name`
     while true; do
-        # check if the file exists and is executable
-        if [ -x "$current_dir/$MACRO_DIR_NAME/$macro_name" ]; then
+        # check if it is a file and executable
+        if is_runnable "$current_dir/$MACRO_DIR_NAME/$macro_name"; then
             echo "$current_dir/$MACRO_DIR_NAME/$macro_name"
             return 0
         fi
@@ -58,22 +85,32 @@ get_macro_description() {
     fi
 }
 
+# Shortens a leading $HOME in a path to ~
+tilde_path() {
+    case $1 in
+        "$HOME") [ -n "$HOME" ] && [ "$HOME" != / ] && echo "~" && return ;;
+        "$HOME"/*) [ -n "$HOME" ] && [ "$HOME" != / ] && echo "~${1#"$HOME"}" && return ;;
+    esac
+    echo "$1"
+}
+
 # TODO combine with resolve, or at least factor out the recursive search logic
 list_macros() {
     local current_dir formatted_dir bold dim reset prefix="    " warn_prefix="[!] "
     current_dir=$(pwd)
     local seen_names=()
     if [ -t 1 ]; then
-        bold=$(tput bold)
-        dim=$(tput dim)
-        reset=$(tput sgr0)
+        bold=$(tput bold 2>/dev/null)
+        dim=$(tput dim 2>/dev/null)
+        reset=$(tput sgr0 2>/dev/null)
     fi
     while true; do
         if [ -d "$current_dir/$MACRO_DIR_NAME" ]; then
-            formatted_dir=${current_dir//$HOlm ME/\~}
+            formatted_dir=$(tilde_path "$current_dir")
             # this will skip over hidden files, but running `lm .hidden-macro` will run a macro named `.hidden-macro` if it exists
             for macro_path in "$current_dir/$MACRO_DIR_NAME"/*; do
-                [[ -e "$macro_path" ]] || break
+                # skip subdirectories (and the unexpanded pattern if the directory is empty)
+                [ -f "$macro_path" ] || continue
                 macro_name=$(basename "$macro_path")
                 if [ ! -x "$macro_path" ]; then
                     echo "${warn_prefix}${bold}${macro_name}${reset} is not executable [from $formatted_dir]"
@@ -117,27 +154,37 @@ call_macro() {
 ensure_macro_dir() {
     if [ ! -d "$MACRO_DIR_NAME" ]; then
         echo "Creating macro directory $MACRO_DIR_NAME in $(pwd)" >&2
-        mkdir "$MACRO_DIR_NAME"
+        mkdir "$MACRO_DIR_NAME" || return 1
     fi
 }
 
 create_macro() {
-    ensure_macro_dir
+    local macro_name=$1 macro_path
+    validate_name "$macro_name" || return 1
+    macro_path="$MACRO_DIR_NAME/$macro_name"
 
-    local macro_name=$1
-    local macro_path="$MACRO_DIR_NAME/$macro_name"
-
-    touch "$macro_path"
-    chmod +x "$macro_path"
-    echo "Macro $macro_name created at $macro_path"
+    if [ -d "$macro_path" ]; then
+        error "$(pwd)/$macro_path is a directory"
+        return 1
+    fi
+    if [ -e "$macro_path" ]; then
+        echo "Macro $macro_name already exists at $macro_path"
+    else
+        ensure_macro_dir || return 1
+        touch "$macro_path" || return 1
+        chmod +x "$macro_path" || return 1
+        echo "Macro $macro_name created at $macro_path"
+    fi
     if [ -n "$EDITOR" ]; then
+        # $EDITOR is intentionally unquoted so values like "code -w" work
+        # shellcheck disable=SC2086
         $EDITOR "$macro_path"
     fi
 }
 
 print_completion() {
     if [ -z "$1" ]; then
-        echo "Must specify a shell. Supported shells: zsh"
+        error "Must specify a shell. Supported shells: zsh"
         return 1
     fi
     case $1 in
@@ -150,7 +197,7 @@ print_completion() {
         #     return 0
         # ;;
         *)
-            echo "Unsupported shell: $1"
+            error "Unsupported shell: $1"
             return 1
         ;;
     esac
@@ -199,18 +246,11 @@ main() {
             return 0
             ;;
         -r | --resolve)
-            if [ -z "$2" ]; then
-                echo "Macro name is required"
-                return 1
-            fi
+            validate_name "$2" || return 1
             resolve "$2"
             return $?
             ;;
         -c | --create)
-            if [ -z "$2" ]; then
-                echo "Macro name is required"
-                return 1
-            fi
             create_macro "$2"
             return $?
             ;;
@@ -220,20 +260,18 @@ main() {
             ;;
         --completion)
             print_completion "$2"
-            return 0
+            return $?
             ;;
-        *)
-            if [ -z "$1" ]; then
-                list_macros
-                return 0
-            fi
+        "")
+            list_macros
+            return 0
             ;;
     esac
 
     local macro_path
-    macro_path=$(resolve "$1")
-    if [ -z "$macro_path" ]; then
-        echo "Macro not found: $1"
+    validate_name "$1" || return 1
+    if ! macro_path=$(resolve "$1"); then
+        error "Macro not found: $1"
         return 1
     fi
     shift

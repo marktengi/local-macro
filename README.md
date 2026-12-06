@@ -48,6 +48,8 @@ When you run `lm my-cool-macro`, `lm` searches for an executable file named `my-
 
 The first executable macro it finds is the one it runs. If it doesn't find one, it will print an error message and exit with a non-zero status code.
 
+Macro names can't contain `/`. Subdirectories inside `.local-macro` are ignored, so you can keep helper scripts there. Files starting with `.` don't show up in lists or completion, but can still be run by name.
+
 ## Usage
 
 ```
@@ -135,7 +137,7 @@ Macros are executable scripts that can be written in any language. `lm` passes a
 | Env Var        | Description                                      |
 | -------------- | ------------------------------------------------ |
 | `LM_CALL_DIR`  | The directory from which `lm` was called.        |
-| `LM_MACRO_DIR` | The directory where the macro script is located. |
+| `LM_MACRO_DIR` | The directory containing the macro's `.local-macro` directory (usually the project root). |
 | `LM_MACRO`     | The name of the macro being executed.            |
 
 These variables allow you to write more powerful and context-aware macros.
