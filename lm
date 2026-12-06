@@ -19,11 +19,13 @@ Usage:
     Prints a completion script for the current shell that can be sourced to enable tab completion.
   lm --list-raw
     Lists usable macros in a machine-readable form, one per line:
-    name<TAB>directory<TAB>description
+    name<TAB>directory<TAB>description<TAB>completion command
 
-Macros can contain this line (in any comment style) within their first 20 lines:
+Macros can contain these lines (in any comment style) within their first 20 lines:
   # lm-description: Build the frontend
     Shown in \`lm -l\` and in tab completion.
+  # lm-complete: git commit
+    Tab completion for the macro's arguments works as if that command were typed.
 EOF
 }
 
@@ -103,16 +105,20 @@ trim() {
     printf '%s' "$s"
 }
 
-# Reads the lm-description directive from the top of a macro into
-# DIRECTIVE_DESCRIPTION (empty if not present).
+# Reads the lm-description and lm-complete directives from the top of a macro
+# into DIRECTIVE_DESCRIPTION and DIRECTIVE_COMPLETE (empty if not present).
 # Only the first $DIRECTIVE_LINES lines (and at most 8KB, in case it's a binary) are read.
 read_directives() {
     local line
     DIRECTIVE_DESCRIPTION=""
+    DIRECTIVE_COMPLETE=""
     while IFS= read -r line || [ -n "$line" ]; do
         case $line in
             *lm-description:*)
                 [ -n "$DIRECTIVE_DESCRIPTION" ] || DIRECTIVE_DESCRIPTION=$(trim "${line#*lm-description:}")
+                ;;
+            *lm-complete:*)
+                [ -n "$DIRECTIVE_COMPLETE" ] || DIRECTIVE_COMPLETE=$(trim "${line#*lm-complete:}")
                 ;;
         esac
     done < <(head -c 8192 "$1" 2>/dev/null | head -n "$DIRECTIVE_LINES" | tr -d '\000')
@@ -120,12 +126,12 @@ read_directives() {
 
 # Fills parallel arrays describing every macro file found from the current directory up:
 #   M_STATUS: ok | shadowed | not-executable
-#   M_NAME, M_DIR (the directory containing the macro directory), M_DESC
-# Descriptions are only read for usable (ok) macros.
+#   M_NAME, M_DIR (the directory containing the macro directory), M_DESC, M_COMPLETE
+# Directives are only read for usable (ok) macros.
 # Hidden files and subdirectories of the macro directory are skipped.
 collect_macros() {
     local dir macro_path macro_name seen=$'\n'
-    M_STATUS=() M_NAME=() M_DIR=() M_DESC=()
+    M_STATUS=() M_NAME=() M_DIR=() M_DESC=() M_COMPLETE=()
     find_macro_dirs
     for dir in "${MACRO_DIRS[@]}"; do
         # this skips hidden files, but running `lm .hidden-macro` will still run a macro named `.hidden-macro`
@@ -136,19 +142,20 @@ collect_macros() {
             M_DIR+=("$dir")
             if [ ! -x "$macro_path" ]; then
                 M_STATUS+=("not-executable")
-                M_DESC+=("")
+                M_DESC+=("") M_COMPLETE+=("")
                 continue
             fi
             case $seen in
                 *$'\n'"$macro_name"$'\n'*)
                     M_STATUS+=("shadowed")
-                    M_DESC+=("")
+                    M_DESC+=("") M_COMPLETE+=("")
                     ;;
                 *)
                     seen+="$macro_name"$'\n'
                     read_directives "$macro_path"
                     M_STATUS+=("ok")
                     M_DESC+=("$DIRECTIVE_DESCRIPTION")
+                    M_COMPLETE+=("$DIRECTIVE_COMPLETE")
                     ;;
             esac
         done
@@ -197,13 +204,13 @@ list_macros() {
 }
 
 # Machine-readable list for scripts and shell completion: usable macros only,
-# name<TAB>directory<TAB>description
+# name<TAB>directory<TAB>description<TAB>completion command
 list_macros_raw() {
     local i
     collect_macros
     for ((i = 0; i < ${#M_NAME[@]}; i++)); do
         [ "${M_STATUS[i]}" = ok ] || continue
-        printf '%s\t%s\t%s\n' "${M_NAME[i]}" "${M_DIR[i]}" "${M_DESC[i]}"
+        printf '%s\t%s\t%s\t%s\n' "${M_NAME[i]}" "${M_DIR[i]}" "${M_DESC[i]}" "${M_COMPLETE[i]}"
     done
 }
 
@@ -271,7 +278,7 @@ _print_completion_zsh() {
 # run this with: source <(lm --completion zsh)
 # (must come after `compinit` in your .zshrc)
 
-# Reads `lm --list-raw` into _lm_raw: one "name<TAB>dir<TAB>description" per macro
+# Reads `lm --list-raw` into _lm_raw: one "name<TAB>dir<TAB>description<TAB>completion" per macro
 _lm_load() {
     _lm_raw=("${(@f)$(lm --list-raw 2>/dev/null)}")
     _lm_raw=(${_lm_raw:#})  # drop empty lines
@@ -289,6 +296,34 @@ _lm_macros() {
     _describe -t macros 'macro' macros
 }
 
+# Complete a macro's own arguments. If the macro has an `lm-complete:` line,
+# complete as if that command were on the command line, otherwise complete files.
+# The command is only split into words, never executed.
+_lm_macro_args() {
+    # thanks to `*::` in _arguments, words=(macro-name args...) here
+    local -a _lm_raw fields cmd
+    local line name=${(Q)words[1]} spec
+    _lm_load
+    for line in "${_lm_raw[@]}"; do
+        fields=("${(@ps:\t:)line}")
+        if [[ "${fields[1]}" == "$name" ]]; then
+            spec=${fields[4]}
+            break
+        fi
+    done
+    [[ -n $spec ]] && cmd=("${(@Q)${(z)spec}}")
+    if (( $#cmd )); then
+        # swap the macro name for the command, then let zsh complete that command.
+        # -s stops _normal from clearing _compskip, which would let catch-all
+        # completers registered with `compdef -P` add unrelated matches.
+        words=("${cmd[@]}" "${(@)words[2,-1]}")
+        (( CURRENT += $#cmd - 1 ))
+        _normal -s
+    else
+        _files
+    fi
+}
+
 _lm_completion() {
     _arguments \
         '(- : *)'{-l,--list}'[list macros]' \
@@ -298,7 +333,7 @@ _lm_completion() {
         '(- : *)--completion[print completion script]:shell:(zsh)' \
         '(- : *)'{-h,--help}'[show help]' \
         '1:macro:_lm_macros' \
-        '*::macro arguments:_files'
+        '*::macro arguments:_lm_macro_args'
 }
 
 compdef _lm_completion lm

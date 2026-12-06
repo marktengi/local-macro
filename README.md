@@ -16,7 +16,20 @@ Add this to your `.zshrc`, **after** `compinit` runs (if you use a framework lik
 source <(lm --completion zsh)
 ```
 
-This completes macro names (with their descriptions, or the directory each one comes from), options, and macro names after `-r`. Arguments to a macro complete as file names.
+This completes macro names (with their descriptions, or the directory each one comes from), options, and macro names after `-r`. Arguments to a macro complete as file names, unless the macro says otherwise (see below).
+
+#### Completing a macro like another command
+
+If a macro passes its arguments through to another command, add an `lm-complete:` line in its first 20 lines, and `lm macro-name <TAB>` will complete as if that command were typed instead:
+
+```bash
+#!/bin/bash
+# lm-complete: git commit
+echo "$(date) $*" >> "$LM_MACRO_DIR/commit.log"
+exec git commit "$@"
+```
+
+Now `lm log --am<TAB>` completes to `--amend`, just like `git commit --am<TAB>` would. The comment marker doesn't matter (`#`, `//`, `--` all work); everything after `lm-complete:` on that line is taken as the command. The line is only read, never executed.
 
 ## Quick Start
 
@@ -83,7 +96,7 @@ lm --list-raw
 | `lm -r` or `lm --resolve <name>`   | Recursively resolves the given macro name to the script path and prints it to `stdout`. |
 | `lm -h` or `lm --help`             | Shows the help message.                                                                 |
 | `lm --completion zsh`              | Prints the zsh completion script (see [Tab completion](#tab-completion-zsh)).           |
-| `lm --list-raw`                    | Lists usable macros for scripts, one per line: name, directory and description, separated by tabs. |
+| `lm --list-raw`                    | Lists usable macros for scripts, one per line: name, directory, description, completion command, separated by tabs. |
 
 ## Example
 
@@ -166,7 +179,7 @@ Add an `lm-description:` line within the first 20 lines of a macro, in whatever 
 npm run dev
 ```
 
-The description shows up in `lm -l` and in tab completion.
+The description shows up in `lm -l` and in tab completion. See also [`lm-complete:`](#completing-a-macro-like-another-command).
 
 ## Configuration
 
