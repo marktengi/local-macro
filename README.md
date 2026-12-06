@@ -16,7 +16,7 @@ Add this to your `.zshrc`, **after** `compinit` runs (if you use a framework lik
 source <(lm --completion zsh)
 ```
 
-This completes macro names (with their descriptions, or the directory each one comes from), options, and macro names after `-r`. Arguments to a macro complete as file names, unless the macro says otherwise (see below).
+This completes macro names (with their descriptions, or the directory each one comes from), options, and macro names after `-r` and `-e`. Arguments to a macro complete as file names, unless the macro says otherwise (see below).
 
 #### Completing a macro like another command
 
@@ -44,9 +44,11 @@ Now `lm log --am<TAB>` completes to `--amend`, just like `git commit --am<TAB>` 
     This will:
 
     - Create a new directory called `.local-macro` in the current directory if it doesn't already exist.
-    - Create a new file called `my-cool-macro` in `./.local-macro/`.
+    - Create a new file called `my-cool-macro` in `./.local-macro/`, starting with a `#!/bin/sh` line and empty [`lm-description:` and `lm-complete:` lines](#describing-a-macro).
     - Make the file executable.
     - Open the file in your editor.
+
+    If a macro with that name already exists in a parent directory, `lm` warns you and asks before creating one that would shadow it. To change an existing macro instead, use `lm -e my-cool-macro`.
 
 2.  **Make it do something:**
 
@@ -78,6 +80,7 @@ Macro names can contain spaces, but not `/`. Subdirectories inside `.local-macro
 ```
 lm macro-name [args...]
 lm -c | --create macro-name
+lm -e | --edit macro-name
 lm -l | --list
 lm -r | --resolve macro-name
 lm -h | --help
@@ -92,6 +95,7 @@ lm --list-raw
 | `lm macro-name [args...]`          | Runs the macro with the given name and arguments.                                       |
 | `lm`                               | Lists all macros in the current directory and parent directories.                       |
 | `lm -c name` or `lm --create name` | Creates a new macro with the given name in the current directory.                       |
+| `lm -e name` or `lm --edit name`   | Opens the macro that `lm name` would run in `$EDITOR`, wherever it is.                  |
 | `lm -l` or `lm --list`             | Lists all macros in the current directory and parent directories.                       |
 | `lm -r` or `lm --resolve <name>`   | Recursively resolves the given macro name to the script path and prints it to `stdout`. |
 | `lm -h` or `lm --help`             | Shows the help message.                                                                 |
